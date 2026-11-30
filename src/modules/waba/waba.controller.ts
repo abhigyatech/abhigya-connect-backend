@@ -2,6 +2,7 @@ import {
     Controller,
     Get,
     Post,
+    Patch,
     Delete,
     Body,
     Query,
@@ -49,6 +50,24 @@ export class WabaController {
             name: body.name,
             category: body.category,
             language: body.language,
+            components: body.components,
+        });
+    }
+
+    @Patch('templates/:integrationId/:templateId')
+    async updateTemplate(
+        @CurrentUser() user: { id?: string; sub?: string },
+        @Param('integrationId') integrationId: string,
+        @Param('templateId') templateId: string,
+        @Body()
+        body: {
+            category?: string;
+            components: any[];
+        },
+    ) {
+        const userId = user?.id || user?.sub || '';
+        return this.wabaService.updateTemplate(userId, integrationId, templateId, {
+            category: body.category,
             components: body.components,
         });
     }

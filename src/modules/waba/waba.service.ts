@@ -240,6 +240,42 @@ export class WabaService {
         return data;
     }
 
+    async updateTemplate(
+        userId: string,
+        integrationId: string,
+        templateId: string,
+        templateData: {
+            category?: string;
+            components: any[];
+        },
+    ) {
+        const integration = await this.prisma.wabaIntegration.findFirst({
+            where: { id: integrationId, userId },
+        });
+
+        if (!integration) {
+            throw new NotFoundException('WABA integration not found');
+        }
+
+        const res = await fetch(`${this.graphUrl}/${templateId}`, {
+            method: 'POST',
+            headers: {
+                Authorization: `Bearer ${integration.accessToken}`,
+                'Content-Type': 'application/json',
+            },
+            body: JSON.stringify(templateData),
+        });
+
+        const data = await res.json();
+        if (!res.ok) {
+            throw new BadRequestException(
+                data?.error?.message || 'Failed to update WhatsApp template on Meta',
+            );
+        }
+
+        return data;
+    }
+
     async deleteTemplate(
         userId: string,
         integrationId: string,
