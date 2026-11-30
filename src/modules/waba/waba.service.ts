@@ -173,4 +173,101 @@ export class WabaService {
 
         return true;
     }
+
+    async getTemplates(userId: string, integrationId: string) {
+        const integration = await this.prisma.wabaIntegration.findFirst({
+            where: { id: integrationId, userId },
+        });
+
+        if (!integration) {
+            throw new NotFoundException('WABA integration not found');
+        }
+
+        const res = await fetch(
+            `${this.graphUrl}/${integration.wabaId}/message_templates?fields=name,status,category,language,components,id,rejected_reason,quality_score&limit=100`,
+            {
+                headers: { Authorization: `Bearer ${integration.accessToken}` },
+            },
+        );
+
+        const data = await res.json();
+        if (!res.ok) {
+            throw new BadRequestException(
+                data?.error?.message || 'Failed to fetch WhatsApp templates from Meta',
+            );
+        }
+
+        return data.data || [];
+    }
+
+    async createTemplate(
+        userId: string,
+        integrationId: string,
+        templateData: {
+            name: string;
+            category: string;
+            language: string;
+            components: any[];
+        },
+    ) {
+        const integration = await this.prisma.wabaIntegration.findFirst({
+            where: { id: integrationId, userId },
+        });
+
+        if (!integration) {
+            throw new NotFoundException('WABA integration not found');
+        }
+
+        const res = await fetch(
+            `${this.graphUrl}/${integration.wabaId}/message_templates`,
+            {
+                method: 'POST',
+                headers: {
+                    Authorization: `Bearer ${integration.accessToken}`,
+                    'Content-Type': 'application/json',
+                },
+                body: JSON.stringify(templateData),
+            },
+        );
+
+        const data = await res.json();
+        if (!res.ok) {
+            throw new BadRequestException(
+                data?.error?.message || 'Failed to create WhatsApp template on Meta',
+            );
+        }
+
+        return data;
+    }
+
+    async deleteTemplate(
+        userId: string,
+        integrationId: string,
+        templateName: string,
+    ) {
+        const integration = await this.prisma.wabaIntegration.findFirst({
+            where: { id: integrationId, userId },
+        });
+
+        if (!integration) {
+            throw new NotFoundException('WABA integration not found');
+        }
+
+        const res = await fetch(
+            `${this.graphUrl}/${integration.wabaId}/message_templates?name=${encodeURIComponent(templateName)}`,
+            {
+                method: 'DELETE',
+                headers: { Authorization: `Bearer ${integration.accessToken}` },
+            },
+        );
+
+        const data = await res.json();
+        if (!res.ok) {
+            throw new BadRequestException(
+                data?.error?.message || 'Failed to delete WhatsApp template from Meta',
+            );
+        }
+
+        return data?.success || true;
+    }
 }
