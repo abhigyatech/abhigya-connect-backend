@@ -397,6 +397,230 @@ export class WabaService {
         });
     }
 
+    async getPhoneNumbers(userId: string, integrationId: string) {
+        const integration = await this.prisma.wabaIntegration.findFirst({
+            where: { id: integrationId, userId },
+        });
+
+        if (!integration) {
+            throw new NotFoundException('WABA integration not found');
+        }
+
+        const res = await fetch(
+            `${this.graphUrl}/${integration.wabaId}/phone_numbers?fields=id,display_phone_number,verified_name,quality_rating,messaging_limit_tier,status,name_status,code_verification_status,is_official_business_account,throughput&limit=50`,
+            {
+                headers: { Authorization: `Bearer ${integration.accessToken}` },
+            },
+        );
+
+        const data = await res.json();
+        if (!res.ok) {
+            throw new BadRequestException(
+                data?.error?.message || 'Failed to fetch WABA phone numbers from Meta',
+            );
+        }
+
+        const list = Array.isArray(data?.data) ? data.data : [];
+        return list.map((item: any) => ({
+            id: item.id,
+            displayPhoneNumber: item.display_phone_number || '',
+            verifiedName: item.verified_name || 'WhatsApp Business',
+            qualityRating: item.quality_rating || 'UNKNOWN',
+            messagingLimitTier: item.messaging_limit_tier || 'UNKNOWN',
+            status: item.status || 'UNKNOWN',
+            nameStatus: item.name_status || 'UNKNOWN',
+            codeVerificationStatus: item.code_verification_status || 'UNKNOWN',
+            isOfficialBusinessAccount: Boolean(item.is_official_business_account),
+            throughputLevel: item.throughput?.level || null,
+            isActive: item.id === integration.phoneNumberId,
+        }));
+    }
+
+    async registerPhoneNumber(
+        userId: string,
+        integrationId: string,
+        phoneNumberId: string,
+        pin: string,
+    ) {
+        const integration = await this.prisma.wabaIntegration.findFirst({
+            where: { id: integrationId, userId },
+        });
+
+        if (!integration) {
+            throw new NotFoundException('WABA integration not found');
+        }
+
+        const cleanPin = (pin || '').trim();
+        if (!/^\d{6}$/.test(cleanPin)) {
+            throw new BadRequestException('Two-step verification PIN must be exactly 6 digits.');
+        }
+
+        const res = await fetch(`${this.graphUrl}/${phoneNumberId}/register`, {
+            method: 'POST',
+            headers: {
+                Authorization: `Bearer ${integration.accessToken}`,
+                'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+                messaging_product: 'whatsapp',
+                pin: cleanPin,
+            }),
+        });
+
+        const data = await res.json();
+        if (!res.ok) {
+            throw new BadRequestException(
+                data?.error?.message || 'Failed to register phone number on Cloud API',
+            );
+        }
+
+        return { success: true };
+    }
+
+    async deregisterPhoneNumber(
+        userId: string,
+        integrationId: string,
+        phoneNumberId: string,
+    ) {
+        const integration = await this.prisma.wabaIntegration.findFirst({
+            where: { id: integrationId, userId },
+        });
+
+        if (!integration) {
+            throw new NotFoundException('WABA integration not found');
+        }
+
+        const res = await fetch(`${this.graphUrl}/${phoneNumberId}/deregister`, {
+            method: 'POST',
+            headers: {
+                Authorization: `Bearer ${integration.accessToken}`,
+                'Content-Type': 'application/json',
+            },
+        });
+
+        const data = await res.json();
+        if (!res.ok) {
+            throw new BadRequestException(
+                data?.error?.message || 'Failed to deregister phone number',
+            );
+        }
+
+        return { success: true };
+    }
+
+    async requestPhoneVerificationCode(
+        userId: string,
+        integrationId: string,
+        phoneNumberId: string,
+        body: { codeMethod: 'SMS' | 'VOICE'; language?: string },
+    ) {
+        const integration = await this.prisma.wabaIntegration.findFirst({
+            where: { id: integrationId, userId },
+        });
+
+        if (!integration) {
+            throw new NotFoundException('WABA integration not found');
+        }
+
+        const method = body.codeMethod === 'VOICE' ? 'VOICE' : 'SMS';
+        const res = await fetch(`${this.graphUrl}/${phoneNumberId}/request_code`, {
+            method: 'POST',
+            headers: {
+                Authorization: `Bearer ${integration.accessToken}`,
+                'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+                code_method: method,
+                language: body.language || 'en_US',
+            }),
+        });
+
+        const data = await res.json();
+        if (!res.ok) {
+            throw new BadRequestException(
+                data?.error?.message || 'Failed to request verification code',
+            );
+        }
+
+        return { success: true };
+    }
+
+    async verifyPhoneCode(
+        userId: string,
+        integrationId: string,
+        phoneNumberId: string,
+        code: string,
+    ) {
+        const integration = await this.prisma.wabaIntegration.findFirst({
+            where: { id: integrationId, userId },
+        });
+
+        if (!integration) {
+            throw new NotFoundException('WABA integration not found');
+        }
+
+        const cleanCode = (code || '').trim();
+        if (!/^\d{4,8}$/.test(cleanCode)) {
+            throw new BadRequestException('Enter a valid numeric verification code.');
+        }
+
+        const res = await fetch(`${this.graphUrl}/${phoneNumberId}/verify_code`, {
+            method: 'POST',
+            headers: {
+                Authorization: `Bearer ${integration.accessToken}`,
+                'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({ code: cleanCode }),
+        });
+
+        const data = await res.json();
+        if (!res.ok) {
+            throw new BadRequestException(
+                data?.error?.message || 'Failed to verify code',
+            );
+        }
+
+        return { success: true };
+    }
+
+    async setTwoStepPin(
+        userId: string,
+        integrationId: string,
+        phoneNumberId: string,
+        pin: string,
+    ) {
+        const integration = await this.prisma.wabaIntegration.findFirst({
+            where: { id: integrationId, userId },
+        });
+
+        if (!integration) {
+            throw new NotFoundException('WABA integration not found');
+        }
+
+        const cleanPin = (pin || '').trim();
+        if (!/^\d{6}$/.test(cleanPin)) {
+            throw new BadRequestException('Two-step verification PIN must be exactly 6 digits.');
+        }
+
+        const res = await fetch(`${this.graphUrl}/${phoneNumberId}`, {
+            method: 'POST',
+            headers: {
+                Authorization: `Bearer ${integration.accessToken}`,
+                'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({ pin: cleanPin }),
+        });
+
+        const data = await res.json();
+        if (!res.ok) {
+            throw new BadRequestException(
+                data?.error?.message || 'Failed to update two-step verification PIN',
+            );
+        }
+
+        return { success: true };
+    }
+
     async connectEmbeddedSignup(userId: string, input: ConnectWabaInput) {
         const appId = this.configService.get<string>('META_APP_ID');
         const appSecret = this.configService.get<string>('META_APP_SECRET');

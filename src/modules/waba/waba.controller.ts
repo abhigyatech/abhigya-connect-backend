@@ -42,6 +42,93 @@ export class WabaController {
         return this.wabaService.getAvailableWabaAccounts(userId, integrationId);
     }
 
+    @Get('phone-numbers')
+    async getPhoneNumbers(
+        @CurrentUser() user: { id?: string; sub?: string },
+        @Query('integrationId') integrationId: string,
+    ) {
+        const userId = user?.id || user?.sub || '';
+        return this.wabaService.getPhoneNumbers(userId, integrationId);
+    }
+
+    @Post('phone-numbers/:integrationId/:phoneNumberId/register')
+    async registerPhoneNumber(
+        @CurrentUser() user: { id?: string; sub?: string },
+        @Param('integrationId') integrationId: string,
+        @Param('phoneNumberId') phoneNumberId: string,
+        @Body() body: { pin: string },
+    ) {
+        const userId = user?.id || user?.sub || '';
+        return this.wabaService.registerPhoneNumber(
+            userId,
+            integrationId,
+            phoneNumberId,
+            body.pin,
+        );
+    }
+
+    @Post('phone-numbers/:integrationId/:phoneNumberId/deregister')
+    async deregisterPhoneNumber(
+        @CurrentUser() user: { id?: string; sub?: string },
+        @Param('integrationId') integrationId: string,
+        @Param('phoneNumberId') phoneNumberId: string,
+    ) {
+        const userId = user?.id || user?.sub || '';
+        return this.wabaService.deregisterPhoneNumber(
+            userId,
+            integrationId,
+            phoneNumberId,
+        );
+    }
+
+    @Post('phone-numbers/:integrationId/:phoneNumberId/request-code')
+    async requestPhoneVerificationCode(
+        @CurrentUser() user: { id?: string; sub?: string },
+        @Param('integrationId') integrationId: string,
+        @Param('phoneNumberId') phoneNumberId: string,
+        @Body() body: { codeMethod: 'SMS' | 'VOICE'; language?: string },
+    ) {
+        const userId = user?.id || user?.sub || '';
+        return this.wabaService.requestPhoneVerificationCode(
+            userId,
+            integrationId,
+            phoneNumberId,
+            body,
+        );
+    }
+
+    @Post('phone-numbers/:integrationId/:phoneNumberId/verify-code')
+    async verifyPhoneCode(
+        @CurrentUser() user: { id?: string; sub?: string },
+        @Param('integrationId') integrationId: string,
+        @Param('phoneNumberId') phoneNumberId: string,
+        @Body() body: { code: string },
+    ) {
+        const userId = user?.id || user?.sub || '';
+        return this.wabaService.verifyPhoneCode(
+            userId,
+            integrationId,
+            phoneNumberId,
+            body.code,
+        );
+    }
+
+    @Post('phone-numbers/:integrationId/:phoneNumberId/pin')
+    async setTwoStepPin(
+        @CurrentUser() user: { id?: string; sub?: string },
+        @Param('integrationId') integrationId: string,
+        @Param('phoneNumberId') phoneNumberId: string,
+        @Body() body: { pin: string },
+    ) {
+        const userId = user?.id || user?.sub || '';
+        return this.wabaService.setTwoStepPin(
+            userId,
+            integrationId,
+            phoneNumberId,
+            body.pin,
+        );
+    }
+
     @Patch('integrations/:integrationId/profile')
     async updateBusinessProfile(
         @CurrentUser() user: { id?: string; sub?: string },
