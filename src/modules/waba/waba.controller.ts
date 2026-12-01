@@ -51,6 +51,20 @@ export class WabaController {
         return this.wabaService.updateBusinessProfile(userId, integrationId, body);
     }
 
+    @Patch('integrations/:integrationId/link')
+    async switchWabaLink(
+        @CurrentUser() user: { id?: string; sub?: string },
+        @Param('integrationId') integrationId: string,
+        @Body()
+        body: {
+            wabaId: string;
+            phoneNumberId?: string;
+        },
+    ) {
+        const userId = user?.id || user?.sub || '';
+        return this.wabaService.switchWabaLink(userId, integrationId, body);
+    }
+
     @Get('templates')
     async getTemplates(
         @CurrentUser() user: { id?: string; sub?: string },

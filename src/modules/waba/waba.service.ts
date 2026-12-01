@@ -214,6 +214,83 @@ export class WabaService {
         return { success: true };
     }
 
+    async switchWabaLink(
+        userId: string,
+        integrationId: string,
+        body: { wabaId: string; phoneNumberId?: string },
+    ) {
+        const integration = await this.prisma.wabaIntegration.findFirst({
+            where: { id: integrationId, userId },
+        });
+
+        if (!integration) {
+            throw new NotFoundException('WABA integration not found');
+        }
+
+        const nextWabaId = (body.wabaId || '').trim();
+        if (!/^\d+$/.test(nextWabaId)) {
+            throw new BadRequestException('WABA ID must be a valid numeric ID.');
+        }
+
+        const headers = { Authorization: `Bearer ${integration.accessToken}` };
+
+        const wabaRes = await fetch(
+            `${this.graphUrl}/${nextWabaId}?fields=id,name`,
+            { headers },
+        );
+        const wabaData = await wabaRes.json();
+        if (!wabaRes.ok) {
+            throw new BadRequestException(
+                wabaData?.error?.message ||
+                    'Cannot access this WABA ID with your current connection token.',
+            );
+        }
+
+        const phonesRes = await fetch(
+            `${this.graphUrl}/${nextWabaId}/phone_numbers?fields=id,display_phone_number,verified_name`,
+            { headers },
+        );
+        const phonesData = await phonesRes.json();
+        const phoneList: Array<{
+            id: string;
+            display_phone_number?: string;
+            verified_name?: string;
+        }> = Array.isArray(phonesData?.data) ? phonesData.data : [];
+
+        const requestedPhoneId = (body.phoneNumberId || '').trim();
+        let matchedPhone = requestedPhoneId
+            ? phoneList.find((p) => p.id === requestedPhoneId)
+            : phoneList.find((p) => p.id === integration.phoneNumberId) || phoneList[0];
+
+        if (requestedPhoneId && !matchedPhone) {
+            throw new BadRequestException(
+                `Phone Number ID ${requestedPhoneId} does not belong to WABA ${nextWabaId}.`,
+            );
+        }
+
+        if (!matchedPhone) {
+            throw new BadRequestException(
+                `No phone numbers found under WABA ${nextWabaId}.`,
+            );
+        }
+
+        await fetch(`${this.graphUrl}/${nextWabaId}/subscribed_apps`, {
+            method: 'POST',
+            headers,
+        }).catch(() => null);
+
+        return this.prisma.wabaIntegration.update({
+            where: { id: integration.id },
+            data: {
+                wabaId: nextWabaId,
+                phoneNumberId: matchedPhone.id,
+                phoneNumber: matchedPhone.display_phone_number || integration.phoneNumber,
+                businessName:
+                    matchedPhone.verified_name || wabaData.name || integration.businessName,
+            },
+        });
+    }
+
     async connectEmbeddedSignup(userId: string, input: ConnectWabaInput) {
         const appId = this.configService.get<string>('META_APP_ID');
         const appSecret = this.configService.get<string>('META_APP_SECRET');
