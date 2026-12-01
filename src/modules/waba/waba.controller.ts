@@ -24,6 +24,33 @@ export class WabaController {
         return this.wabaService.getAllByUser(userId);
     }
 
+    @Get('integrations/:integrationId/details')
+    async getAccountDetails(
+        @CurrentUser() user: { id?: string; sub?: string },
+        @Param('integrationId') integrationId: string,
+    ) {
+        const userId = user?.id || user?.sub || '';
+        return this.wabaService.getAccountDetails(userId, integrationId);
+    }
+
+    @Patch('integrations/:integrationId/profile')
+    async updateBusinessProfile(
+        @CurrentUser() user: { id?: string; sub?: string },
+        @Param('integrationId') integrationId: string,
+        @Body()
+        body: {
+            about?: string;
+            address?: string;
+            description?: string;
+            email?: string;
+            vertical?: string;
+            websites?: string[];
+        },
+    ) {
+        const userId = user?.id || user?.sub || '';
+        return this.wabaService.updateBusinessProfile(userId, integrationId, body);
+    }
+
     @Get('templates')
     async getTemplates(
         @CurrentUser() user: { id?: string; sub?: string },
@@ -52,6 +79,22 @@ export class WabaController {
             language: body.language,
             components: body.components,
         });
+    }
+
+    @Post('templates/:integrationId/test')
+    async sendTestTemplate(
+        @CurrentUser() user: { id?: string; sub?: string },
+        @Param('integrationId') integrationId: string,
+        @Body()
+        body: {
+            to: string;
+            templateName: string;
+            language: string;
+            components?: any[];
+        },
+    ) {
+        const userId = user?.id || user?.sub || '';
+        return this.wabaService.sendTestTemplate(userId, integrationId, body);
     }
 
     @Patch('templates/:integrationId/:templateId')

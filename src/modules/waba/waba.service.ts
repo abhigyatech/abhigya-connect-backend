@@ -2,6 +2,7 @@ import {
     Injectable,
     BadRequestException,
     NotFoundException,
+    Logger,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../../core/database/prisma.service';
@@ -9,6 +10,7 @@ import { ConnectWabaInput } from './dto/connect-waba.input';
 
 @Injectable()
 export class WabaService {
+    private readonly logger = new Logger(WabaService.name);
     private readonly graphUrl: string;
 
     constructor(
@@ -24,6 +26,192 @@ export class WabaService {
             where: { userId },
             orderBy: { createdAt: 'desc' },
         });
+    }
+
+    async getAccountDetails(userId: string, integrationId: string) {
+        const integration = await this.prisma.wabaIntegration.findFirst({
+            where: { id: integrationId, userId },
+        });
+
+        if (!integration) {
+            throw new NotFoundException('WABA integration not found');
+        }
+
+        const headers = { Authorization: `Bearer ${integration.accessToken}` };
+        const appId = this.configService.get<string>('META_APP_ID');
+        const appSecret = this.configService.get<string>('META_APP_SECRET');
+
+        const [phoneRes, wabaRes, profileRes, debugRes] = await Promise.all([
+            fetch(
+                `${this.graphUrl}/${integration.phoneNumberId}?fields=display_phone_number,verified_name,quality_rating,messaging_limit_tier,status,name_status`,
+                { headers },
+            ).catch(() => null),
+            fetch(
+                `${this.graphUrl}/${integration.wabaId}?fields=name,account_review_status,business_verification_status,currency,timezone_id`,
+                { headers },
+            ).catch(() => null),
+            fetch(
+                `${this.graphUrl}/${integration.phoneNumberId}/whatsapp_business_profile?fields=about,address,description,email,profile_picture_url,websites,vertical`,
+                { headers },
+            ).catch(() => null),
+            appId && appSecret
+                ? fetch(
+                      `${this.graphUrl}/debug_token?input_token=${encodeURIComponent(integration.accessToken)}&access_token=${encodeURIComponent(`${appId}|${appSecret}`)}`,
+                  ).catch(() => null)
+                : Promise.resolve(null),
+        ]);
+
+        const phoneData = phoneRes && phoneRes.ok ? await phoneRes.json() : null;
+        const wabaData = wabaRes && wabaRes.ok ? await wabaRes.json() : null;
+        const profileRaw = profileRes && profileRes.ok ? await profileRes.json() : null;
+        const debugRaw = debugRes && debugRes.ok ? await debugRes.json() : null;
+
+        const profileData = Array.isArray(profileRaw?.data)
+            ? profileRaw.data[0] || null
+            : null;
+        const debugData = debugRaw?.data || null;
+
+        return {
+            phone: phoneData
+                ? {
+                      displayPhoneNumber: phoneData.display_phone_number || integration.phoneNumber,
+                      verifiedName: phoneData.verified_name || integration.businessName,
+                      qualityRating: phoneData.quality_rating || 'UNKNOWN',
+                      messagingLimitTier: phoneData.messaging_limit_tier || 'UNKNOWN',
+                      status: phoneData.status || 'UNKNOWN',
+                      nameStatus: phoneData.name_status || 'UNKNOWN',
+                  }
+                : null,
+            waba: wabaData
+                ? {
+                      name: wabaData.name || integration.businessName,
+                      accountReviewStatus: wabaData.account_review_status || 'UNKNOWN',
+                      businessVerificationStatus:
+                          wabaData.business_verification_status || 'UNKNOWN',
+                      currency: wabaData.currency || null,
+                      timezoneId: wabaData.timezone_id || null,
+                  }
+                : null,
+            profile: profileData
+                ? {
+                      about: profileData.about || '',
+                      address: profileData.address || '',
+                      description: profileData.description || '',
+                      email: profileData.email || '',
+                      profilePictureUrl: profileData.profile_picture_url || '',
+                      websites: Array.isArray(profileData.websites)
+                          ? profileData.websites
+                          : [],
+                      vertical: profileData.vertical || 'UNDEFINED',
+                  }
+                : null,
+            tokenHealth: debugData
+                ? {
+                      isValid: Boolean(debugData.is_valid),
+                      type: debugData.type || 'UNKNOWN',
+                      expiresAt: debugData.expires_at || 0,
+                      scopes: Array.isArray(debugData.scopes) ? debugData.scopes : [],
+                  }
+                : null,
+        };
+    }
+
+    async updateBusinessProfile(
+        userId: string,
+        integrationId: string,
+        body: {
+            about?: string;
+            address?: string;
+            description?: string;
+            email?: string;
+            vertical?: string;
+            websites?: string[];
+        },
+    ) {
+        const integration = await this.prisma.wabaIntegration.findFirst({
+            where: { id: integrationId, userId },
+        });
+
+        if (!integration) {
+            throw new NotFoundException('WABA integration not found');
+        }
+
+        const payload: Record<string, any> = {
+            messaging_product: 'whatsapp',
+        };
+
+        if (typeof body.about === 'string') {
+            const trimmed = body.about.trim();
+            if (trimmed.length > 139) {
+                throw new BadRequestException('About text cannot exceed 139 characters.');
+            }
+            payload.about = trimmed;
+        }
+
+        if (typeof body.description === 'string') {
+            const trimmed = body.description.trim();
+            if (trimmed.length > 512) {
+                throw new BadRequestException('Description cannot exceed 512 characters.');
+            }
+            payload.description = trimmed;
+        }
+
+        if (typeof body.address === 'string') {
+            const trimmed = body.address.trim();
+            if (trimmed.length > 256) {
+                throw new BadRequestException('Address cannot exceed 256 characters.');
+            }
+            payload.address = trimmed;
+        }
+
+        if (typeof body.email === 'string') {
+            const trimmed = body.email.trim();
+            if (trimmed && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed)) {
+                throw new BadRequestException('Please enter a valid support email address.');
+            }
+            payload.email = trimmed;
+        }
+
+        if (typeof body.vertical === 'string' && body.vertical.trim()) {
+            payload.vertical = body.vertical.trim();
+        }
+
+        if (Array.isArray(body.websites)) {
+            const cleanedSites = body.websites
+                .map((w) => (typeof w === 'string' ? w.trim() : ''))
+                .filter(Boolean)
+                .slice(0, 2);
+
+            for (const site of cleanedSites) {
+                if (!/^https?:\/\/.+/i.test(site)) {
+                    throw new BadRequestException(
+                        'Website URLs must start with http:// or https://',
+                    );
+                }
+            }
+            payload.websites = cleanedSites;
+        }
+
+        const res = await fetch(
+            `${this.graphUrl}/${integration.phoneNumberId}/whatsapp_business_profile`,
+            {
+                method: 'POST',
+                headers: {
+                    Authorization: `Bearer ${integration.accessToken}`,
+                    'Content-Type': 'application/json',
+                },
+                body: JSON.stringify(payload),
+            },
+        );
+
+        const data = await res.json();
+        if (!res.ok) {
+            throw new BadRequestException(
+                data?.error?.message || 'Failed to update WhatsApp Business profile on Meta',
+            );
+        }
+
+        return { success: true };
     }
 
     async connectEmbeddedSignup(userId: string, input: ConnectWabaInput) {
@@ -274,6 +462,117 @@ export class WabaService {
         }
 
         return data;
+    }
+
+    async sendTestTemplate(
+        userId: string,
+        integrationId: string,
+        data: {
+            to: string;
+            templateName: string;
+            language: string;
+            components?: any[];
+        },
+    ) {
+        const integration = await this.prisma.wabaIntegration.findFirst({
+            where: { id: integrationId, userId },
+        });
+
+        if (!integration) {
+            throw new NotFoundException('WABA integration not found');
+        }
+
+        const cleanedTo = (data.to || '').replace(/\D/g, '');
+        if (cleanedTo.length < 10 || cleanedTo.length > 15) {
+            throw new BadRequestException(
+                'Enter a valid WhatsApp number with country code (10–15 digits, e.g. 919876543210).',
+            );
+        }
+
+        const payload: Record<string, any> = {
+            messaging_product: 'whatsapp',
+            to: cleanedTo,
+            type: 'template',
+            template: {
+                name: data.templateName,
+                language: { code: data.language },
+            },
+        };
+
+        if (data.components && data.components.length > 0) {
+            payload.template.components = data.components;
+        }
+
+        const endpoint = `${this.graphUrl}/${integration.phoneNumberId}/messages`;
+        const token = integration.accessToken || '';
+        const maskedToken =
+            token.length > 20
+                ? `${token.slice(0, 14)}...${token.slice(-6)} (len=${token.length})`
+                : `len=${token.length}`;
+
+        const curlPreview = [
+            `curl -X POST '${endpoint}'`,
+            `  -H 'Authorization: Bearer <ACCESS_TOKEN>'`,
+            `  -H 'Content-Type: application/json'`,
+            `  -d '${JSON.stringify(payload)}'`,
+        ].join(' \\\n');
+
+        this.logger.log(
+            `[sendTestTemplate] Integration=${JSON.stringify({
+                id: integration.id,
+                wabaId: integration.wabaId,
+                phoneNumberId: integration.phoneNumberId,
+                phoneNumber: integration.phoneNumber,
+                businessName: integration.businessName,
+                connectionType: integration.connectionType,
+                tokenPreview: maskedToken,
+            })}`,
+        );
+        this.logger.log(`[sendTestTemplate] cURL:\n${curlPreview}`);
+
+        const res = await fetch(endpoint, {
+            method: 'POST',
+            headers: {
+                Authorization: `Bearer ${integration.accessToken}`,
+                'Content-Type': 'application/json',
+            },
+            body: JSON.stringify(payload),
+        });
+
+        const resData = await res.json();
+        this.logger.log(
+            `[sendTestTemplate] Meta Response (${res.status}): ${JSON.stringify(resData)}`,
+        );
+
+        if (!res.ok) {
+            const appId = this.configService.get<string>('META_APP_ID');
+            const appSecret = this.configService.get<string>('META_APP_SECRET');
+            if (appId && appSecret) {
+                try {
+                    const debugRes = await fetch(
+                        `${this.graphUrl}/debug_token?input_token=${encodeURIComponent(token)}&access_token=${encodeURIComponent(`${appId}|${appSecret}`)}`,
+                    );
+                    const debugData = await debugRes.json();
+                    this.logger.error(
+                        `[sendTestTemplate] Token Debug Info: ${JSON.stringify(debugData)}`,
+                    );
+                } catch (debugErr) {
+                    this.logger.error(
+                        `[sendTestTemplate] Failed to fetch debug_token: ${debugErr instanceof Error ? debugErr.message : String(debugErr)}`,
+                    );
+                }
+            }
+
+            throw new BadRequestException(
+                resData?.error?.message || 'Failed to send test WhatsApp message via Meta',
+            );
+        }
+
+        return {
+            success: true,
+            messageId: resData?.messages?.[0]?.id || null,
+            to: cleanedTo,
+        };
     }
 
     async deleteTemplate(
