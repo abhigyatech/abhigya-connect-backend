@@ -214,6 +214,112 @@ export class WabaService {
         return { success: true };
     }
 
+    async getAvailableWabaAccounts(userId: string, integrationId: string) {
+        const integration = await this.prisma.wabaIntegration.findFirst({
+            where: { id: integrationId, userId },
+        });
+
+        if (!integration) {
+            throw new NotFoundException('WABA integration not found');
+        }
+
+        const headers = { Authorization: `Bearer ${integration.accessToken}` };
+        const wabaMap = new Map<string, { wabaId: string; wabaName: string }>();
+        wabaMap.set(integration.wabaId, {
+            wabaId: integration.wabaId,
+            wabaName: integration.businessName || 'Current WABA',
+        });
+
+        const appId = this.configService.get<string>('META_APP_ID');
+        const appSecret = this.configService.get<string>('META_APP_SECRET');
+
+        const [bizRes, debugRes] = await Promise.all([
+            fetch(
+                `${this.graphUrl}/me/businesses?fields=id,name,owned_whatsapp_business_accounts{id,name},client_whatsapp_business_accounts{id,name}`,
+                { headers },
+            ).catch(() => null),
+            appId && appSecret
+                ? fetch(
+                      `${this.graphUrl}/debug_token?input_token=${encodeURIComponent(integration.accessToken)}&access_token=${encodeURIComponent(`${appId}|${appSecret}`)}`,
+                  ).catch(() => null)
+                : Promise.resolve(null),
+        ]);
+
+        if (bizRes && bizRes.ok) {
+            const bizData = await bizRes.json();
+            const businesses = Array.isArray(bizData?.data) ? bizData.data : [];
+            for (const biz of businesses) {
+                const owned = Array.isArray(biz?.owned_whatsapp_business_accounts?.data)
+                    ? biz.owned_whatsapp_business_accounts.data
+                    : [];
+                const client = Array.isArray(biz?.client_whatsapp_business_accounts?.data)
+                    ? biz.client_whatsapp_business_accounts.data
+                    : [];
+                for (const w of [...owned, ...client]) {
+                    if (w?.id) {
+                        wabaMap.set(w.id, {
+                            wabaId: w.id,
+                            wabaName: w.name || biz.name || 'WhatsApp Business Account',
+                        });
+                    }
+                }
+            }
+        }
+
+        if (debugRes && debugRes.ok) {
+            const debugJson = await debugRes.json();
+            const granular = Array.isArray(debugJson?.data?.granular_scopes)
+                ? debugJson.data.granular_scopes
+                : [];
+            for (const scope of granular) {
+                const targetIds = Array.isArray(scope?.target_ids) ? scope.target_ids : [];
+                for (const id of targetIds) {
+                    if (typeof id === 'string' && /^\d+$/.test(id) && !wabaMap.has(id)) {
+                        wabaMap.set(id, {
+                            wabaId: id,
+                            wabaName: 'WhatsApp Business Account',
+                        });
+                    }
+                }
+            }
+        }
+
+        const results = await Promise.all(
+            Array.from(wabaMap.values()).map(async (entry) => {
+                try {
+                    const [wRes, pRes] = await Promise.all([
+                        fetch(`${this.graphUrl}/${entry.wabaId}?fields=id,name`, { headers }),
+                        fetch(
+                            `${this.graphUrl}/${entry.wabaId}/phone_numbers?fields=id,display_phone_number,verified_name`,
+                            { headers },
+                        ),
+                    ]);
+
+                    if (!wRes.ok) return null;
+                    const wData = await wRes.json();
+                    const pData = pRes.ok ? await pRes.json() : { data: [] };
+                    const phoneNumbers = Array.isArray(pData?.data)
+                        ? pData.data.map((p: any) => ({
+                              id: p.id,
+                              displayPhoneNumber: p.display_phone_number || '',
+                              verifiedName: p.verified_name || wData?.name || entry.wabaName,
+                          }))
+                        : [];
+
+                    return {
+                        wabaId: entry.wabaId,
+                        wabaName: wData?.name || entry.wabaName,
+                        phoneNumbers,
+                    };
+                } catch {
+                    return null;
+                }
+            }),
+        );
+
+        return results.filter(Boolean);
+    }
+
     async switchWabaLink(
         userId: string,
         integrationId: string,

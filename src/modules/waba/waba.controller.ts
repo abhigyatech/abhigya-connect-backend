@@ -33,6 +33,15 @@ export class WabaController {
         return this.wabaService.getAccountDetails(userId, integrationId);
     }
 
+    @Get('integrations/:integrationId/available-accounts')
+    async getAvailableWabaAccounts(
+        @CurrentUser() user: { id?: string; sub?: string },
+        @Param('integrationId') integrationId: string,
+    ) {
+        const userId = user?.id || user?.sub || '';
+        return this.wabaService.getAvailableWabaAccounts(userId, integrationId);
+    }
+
     @Patch('integrations/:integrationId/profile')
     async updateBusinessProfile(
         @CurrentUser() user: { id?: string; sub?: string },
