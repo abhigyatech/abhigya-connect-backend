@@ -30,6 +30,10 @@ model User {
   updatedAt        DateTime          @updatedAt
   otps             Otp[]
   wabaIntegrations WabaIntegration[]
+  smsIntegration   SmsIntegration?
+  smsSenderIds     SmsSenderId[]
+  smsTemplates     SmsTemplate[]
+  smsCampaignLogs  SmsCampaignLog[]
 
   @@map("users")
 }
@@ -63,4 +67,72 @@ model WabaIntegration {
 
   @@unique([userId, phoneNumberId])
   @@map("waba_integrations")
+}
+
+model SmsIntegration {
+  id             String   @id @default(uuid())
+  userId         String   @unique
+  user           User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  provider       String   @default("FAST2SMS")
+  apiKey         String?
+  usePlatformKey Boolean  @default(false)
+  dltEntityId    String?
+  defaultRoute   String   @default("dlt")
+  isConnected    Boolean  @default(true)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  @@map("sms_integrations")
+}
+
+model SmsSenderId {
+  id        String   @id @default(uuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  senderId  String
+  entityId  String
+  route     String   @default("dlt")
+  purpose   String?
+  isDefault Boolean  @default(false)
+  status    String   @default("ACTIVE")
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([userId, senderId])
+  @@map("sms_sender_ids")
+}
+
+model SmsTemplate {
+  id            String   @id @default(uuid())
+  userId        String
+  user          User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name          String
+  senderId      String
+  dltTemplateId String
+  category      String   @default("TRANSACTIONAL")
+  content       String
+  status        String   @default("ACTIVE")
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@unique([userId, dltTemplateId])
+  @@map("sms_templates")
+}
+
+model SmsCampaignLog {
+  id                String   @id @default(uuid())
+  userId            String
+  user              User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  senderId          String
+  templateId        String?
+  route             String   @default("dlt")
+  message           String
+  recipientCount    Int
+  recipientsPreview String
+  requestId         String?
+  status            String   @default("SENT")
+  errorMessage      String?
+  createdAt         DateTime @default(now())
+
+  @@map("sms_campaign_logs")
 }

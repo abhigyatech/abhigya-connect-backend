@@ -10,6 +10,7 @@ import { AuthModule } from './modules/auth/auth.module';
 import { UsersModule } from './modules/users/users.module';
 import { HealthModule } from './core/health/health.module';
 import { WabaModule } from './modules/waba/waba.module';
+import { SmsModule } from './modules/sms/sms.module';
 
 @Module({
   imports: [
@@ -34,6 +35,7 @@ import { WabaModule } from './modules/waba/waba.module';
     UsersModule,
     HealthModule,
     WabaModule,
+    SmsModule,
   ],
 })
 export class AppModule { }
