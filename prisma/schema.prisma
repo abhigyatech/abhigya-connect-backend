@@ -34,6 +34,10 @@ model User {
   smsSenderIds     SmsSenderId[]
   smsTemplates     SmsTemplate[]
   smsCampaignLogs  SmsCampaignLog[]
+  waConversations  WaConversation[]
+  contacts         Contact[]
+  contactLists     ContactList[]
+  waCampaigns      WaCampaign[]
 
   @@map("users")
 }
@@ -64,9 +68,134 @@ model WabaIntegration {
   isConnected    Boolean            @default(true)
   createdAt      DateTime           @default(now())
   updatedAt      DateTime           @updatedAt
+  conversations  WaConversation[]
+  campaigns      WaCampaign[]
 
   @@unique([userId, phoneNumberId])
   @@map("waba_integrations")
+}
+
+model WaConversation {
+  id              String          @id @default(uuid())
+  userId          String
+  user            User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  integrationId   String
+  integration     WabaIntegration @relation(fields: [integrationId], references: [id], onDelete: Cascade)
+  contactName     String
+  contactPhone    String
+  status          String          @default("open")
+  unreadCount     Int             @default(0)
+  tags            String[]        @default([])
+  notes           String          @default("")
+  assignedTo      String          @default("You")
+  lastMessageText String          @default("")
+  lastMessageAt   DateTime        @default(now())
+  lastInboundAt   DateTime?
+  createdAt       DateTime        @default(now())
+  updatedAt       DateTime        @updatedAt
+  messages        WaMessage[]
+
+  @@unique([integrationId, contactPhone])
+  @@map("wa_conversations")
+}
+
+model WaMessage {
+  id             String         @id @default(uuid())
+  conversationId String
+  conversation   WaConversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  metaMessageId  String?        @unique
+  direction      String
+  type           String         @default("text")
+  text           String
+  templateName   String?
+  status         String         @default("sent")
+  createdAt      DateTime       @default(now())
+
+  @@map("wa_messages")
+}
+
+model Contact {
+  id          String              @id @default(uuid())
+  userId      String
+  user        User                @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name        String
+  phone       String
+  email       String?
+  tags        String[]            @default([])
+  source      String              @default("MANUAL")
+  optInStatus String              @default("OPTED_IN")
+  notes       String              @default("")
+  createdAt   DateTime            @default(now())
+  updatedAt   DateTime            @updatedAt
+  lists       ContactListMember[]
+
+  @@unique([userId, phone])
+  @@map("contacts")
+}
+
+model ContactList {
+  id          String              @id @default(uuid())
+  userId      String
+  user        User                @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name        String
+  description String?
+  createdAt   DateTime            @default(now())
+  updatedAt   DateTime            @updatedAt
+  members     ContactListMember[]
+
+  @@unique([userId, name])
+  @@map("contact_lists")
+}
+
+model ContactListMember {
+  id        String      @id @default(uuid())
+  listId    String
+  list      ContactList @relation(fields: [listId], references: [id], onDelete: Cascade)
+  contactId String
+  contact   Contact     @relation(fields: [contactId], references: [id], onDelete: Cascade)
+  createdAt DateTime    @default(now())
+
+  @@unique([listId, contactId])
+  @@map("contact_list_members")
+}
+
+model WaCampaign {
+  id               String                @id @default(uuid())
+  userId           String
+  user             User                  @relation(fields: [userId], references: [id], onDelete: Cascade)
+  integrationId    String
+  integration      WabaIntegration       @relation(fields: [integrationId], references: [id], onDelete: Cascade)
+  name             String
+  templateName     String
+  templateLanguage String
+  templateCategory String                @default("MARKETING")
+  previewText      String
+  audienceType     String                @default("LIST")
+  audienceLabel    String
+  status           String                @default("COMPLETED")
+  scheduledAt      DateTime?
+  totalRecipients  Int                   @default(0)
+  sentCount        Int                   @default(0)
+  failedCount      Int                   @default(0)
+  createdAt        DateTime              @default(now())
+  updatedAt        DateTime              @updatedAt
+  recipients       WaCampaignRecipient[]
+
+  @@map("wa_campaigns")
+}
+
+model WaCampaignRecipient {
+  id            String     @id @default(uuid())
+  campaignId    String
+  campaign      WaCampaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  contactName   String?
+  phone         String
+  metaMessageId String?
+  status        String     @default("PENDING")
+  errorMessage  String?
+  createdAt     DateTime   @default(now())
+
+  @@map("wa_campaign_recipients")
 }
 
 model SmsIntegration {

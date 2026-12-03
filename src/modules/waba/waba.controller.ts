@@ -234,4 +234,152 @@ export class WabaController {
         const userId = user?.id || user?.sub || '';
         return this.wabaService.deleteTemplate(userId, integrationId, templateName);
     }
+
+    @Get('chat/conversations')
+    async getConversations(
+        @CurrentUser() user: { id?: string; sub?: string },
+        @Query('integrationId') integrationId: string,
+    ) {
+        const userId = user?.id || user?.sub || '';
+        return this.wabaService.getConversations(userId, integrationId);
+    }
+
+    @Post('chat/conversations')
+    async createConversation(
+        @CurrentUser() user: { id?: string; sub?: string },
+        @Body()
+        body: {
+            integrationId: string;
+            contactName?: string;
+            contactPhone: string;
+        },
+    ) {
+        const userId = user?.id || user?.sub || '';
+        return this.wabaService.createOrOpenConversation(userId, body);
+    }
+
+    @Patch('chat/conversations/:conversationId')
+    async updateConversation(
+        @CurrentUser() user: { id?: string; sub?: string },
+        @Param('conversationId') conversationId: string,
+        @Body()
+        body: {
+            status?: string;
+            tags?: string[];
+            notes?: string;
+            assignedTo?: string;
+        },
+    ) {
+        const userId = user?.id || user?.sub || '';
+        return this.wabaService.updateConversationMeta(userId, conversationId, body);
+    }
+
+    @Post('chat/conversations/:conversationId/read')
+    async markRead(
+        @CurrentUser() user: { id?: string; sub?: string },
+        @Param('conversationId') conversationId: string,
+    ) {
+        const userId = user?.id || user?.sub || '';
+        return this.wabaService.markConversationRead(userId, conversationId);
+    }
+
+    @Post('chat/conversations/:conversationId/send-text')
+    async sendChatText(
+        @CurrentUser() user: { id?: string; sub?: string },
+        @Param('conversationId') conversationId: string,
+        @Body() body: { text: string },
+    ) {
+        const userId = user?.id || user?.sub || '';
+        return this.wabaService.sendChatTextMessage(userId, conversationId, body.text);
+    }
+
+    @Post('chat/conversations/:conversationId/send-template')
+    async sendChatTemplate(
+        @CurrentUser() user: { id?: string; sub?: string },
+        @Param('conversationId') conversationId: string,
+        @Body()
+        body: {
+            templateName: string;
+            language: string;
+            previewText?: string;
+            components?: any[];
+        },
+    ) {
+        const userId = user?.id || user?.sub || '';
+        return this.wabaService.sendChatTemplateMessage(userId, conversationId, body);
+    }
+
+    @Get('campaigns')
+    async getCampaigns(
+        @CurrentUser() user: { id?: string; sub?: string },
+        @Query('integrationId') integrationId: string,
+    ) {
+        const userId = user?.id || user?.sub || '';
+        return this.wabaService.getBroadcastCampaigns(userId, integrationId);
+    }
+
+    @Get('campaigns/:campaignId')
+    async getCampaignDetails(
+        @CurrentUser() user: { id?: string; sub?: string },
+        @Param('campaignId') campaignId: string,
+    ) {
+        const userId = user?.id || user?.sub || '';
+        return this.wabaService.getBroadcastCampaignDetails(userId, campaignId);
+    }
+
+    @Post('campaigns')
+    async createBroadcastCampaign(
+        @CurrentUser() user: { id?: string; sub?: string },
+        @Body()
+        body: {
+            integrationId: string;
+            name: string;
+            templateName: string;
+            templateLanguage: string;
+            templateCategory?: string;
+            previewText: string;
+            audienceType: 'LIST' | 'CONTACTS' | 'MANUAL';
+            listId?: string;
+            contactIds?: string[];
+            manualNumbers?: string;
+            bodyVariables?: string[];
+            headerVariables?: string[];
+            mediaHeaderType?: string;
+            mediaHeaderUrl?: string;
+            useContactNameForVar1?: boolean;
+            scheduledAt?: string;
+        },
+    ) {
+        const userId = user?.id || user?.sub || '';
+        return this.wabaService.createBroadcastCampaign(userId, body);
+    }
+
+    @Delete('campaigns/:campaignId')
+    async deleteBroadcastCampaign(
+        @CurrentUser() user: { id?: string; sub?: string },
+        @Param('campaignId') campaignId: string,
+    ) {
+        const userId = user?.id || user?.sub || '';
+        return this.wabaService.deleteBroadcastCampaign(userId, campaignId);
+    }
+}
+
+@Controller('waba/webhook')
+export class WabaWebhookController {
+    constructor(private readonly wabaService: WabaService) {}
+
+    @Get()
+    verifyWebhook(
+        @Query('hub.mode') mode: string,
+        @Query('hub.verify_token') verifyToken: string,
+        @Query('hub.challenge') challenge: string,
+    ) {
+        return this.wabaService.verifyWebhook(mode, verifyToken, challenge);
+    }
+
+    @Post()
+    async receiveWebhook(@Body() body: any) {
+        await this.wabaService.handleWebhookEvent(body);
+        return { status: 'ok' };
+    }
 }

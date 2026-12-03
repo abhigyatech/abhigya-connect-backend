@@ -2,6 +2,7 @@ import {
     Injectable,
     BadRequestException,
     NotFoundException,
+    ForbiddenException,
     Logger,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -621,6 +622,441 @@ export class WabaService {
         return { success: true };
     }
 
+    private isSessionActive(lastInboundAt?: Date | null): boolean {
+        if (!lastInboundAt) return false;
+        const diffMs = Date.now() - lastInboundAt.getTime();
+        return diffMs >= 0 && diffMs < 24 * 60 * 60 * 1000;
+    }
+
+    private serializeConversation(conv: any) {
+        const sessionActive = this.isSessionActive(conv.lastInboundAt);
+        const sessionExpiresAt = conv.lastInboundAt
+            ? new Date(conv.lastInboundAt.getTime() + 24 * 60 * 60 * 1000).toISOString()
+            : null;
+
+        return {
+            id: conv.id,
+            integrationId: conv.integrationId,
+            contactName: conv.contactName,
+            contactPhone: conv.contactPhone,
+            status: conv.status,
+            unreadCount: conv.unreadCount,
+            tags: Array.isArray(conv.tags) ? conv.tags : [],
+            notes: conv.notes || '',
+            assignedTo: conv.assignedTo || 'You',
+            lastMessageText: conv.lastMessageText || '',
+            lastMessageAt: conv.lastMessageAt,
+            lastInboundAt: conv.lastInboundAt,
+            sessionActive,
+            sessionExpiresAt,
+            messages: Array.isArray(conv.messages)
+                ? conv.messages.map((m: any) => ({
+                      id: m.id,
+                      direction: m.direction,
+                      type: m.type,
+                      text: m.text,
+                      templateName: m.templateName,
+                      status: m.status,
+                      createdAt: m.createdAt,
+                  }))
+                : [],
+        };
+    }
+
+    async getConversations(userId: string, integrationId: string) {
+        const integration = await this.prisma.wabaIntegration.findFirst({
+            where: { id: integrationId, userId },
+        });
+        if (!integration) {
+            throw new NotFoundException('WABA integration not found');
+        }
+
+        const list = await this.prisma.waConversation.findMany({
+            where: { userId, integrationId },
+            include: {
+                messages: {
+                    orderBy: { createdAt: 'asc' },
+                },
+            },
+            orderBy: { lastMessageAt: 'desc' },
+        });
+
+        return list.map((c) => this.serializeConversation(c));
+    }
+
+    async createOrOpenConversation(
+        userId: string,
+        body: { integrationId: string; contactName?: string; contactPhone: string },
+    ) {
+        const integration = await this.prisma.wabaIntegration.findFirst({
+            where: { id: body.integrationId, userId },
+        });
+        if (!integration) {
+            throw new NotFoundException('WABA integration not found');
+        }
+
+        const cleanedPhone = (body.contactPhone || '').replace(/\D/g, '');
+        if (cleanedPhone.length < 10 || cleanedPhone.length > 15) {
+            throw new BadRequestException(
+                'Enter a valid WhatsApp number with country code (10–15 digits).',
+            );
+        }
+
+        const existing = await this.prisma.waConversation.findUnique({
+            where: {
+                integrationId_contactPhone: {
+                    integrationId: integration.id,
+                    contactPhone: cleanedPhone,
+                },
+            },
+            include: { messages: { orderBy: { createdAt: 'asc' } } },
+        });
+
+        if (existing) {
+            return this.serializeConversation(existing);
+        }
+
+        const created = await this.prisma.waConversation.create({
+            data: {
+                userId,
+                integrationId: integration.id,
+                contactName: (body.contactName || '').trim() || `+${cleanedPhone}`,
+                contactPhone: cleanedPhone,
+                status: 'open',
+                tags: [],
+            },
+            include: { messages: true },
+        });
+
+        return this.serializeConversation(created);
+    }
+
+    async updateConversationMeta(
+        userId: string,
+        conversationId: string,
+        body: { status?: string; tags?: string[]; notes?: string; assignedTo?: string },
+    ) {
+        const conv = await this.prisma.waConversation.findFirst({
+            where: { id: conversationId, userId },
+        });
+        if (!conv) {
+            throw new NotFoundException('Conversation not found');
+        }
+
+        const updated = await this.prisma.waConversation.update({
+            where: { id: conv.id },
+            data: {
+                ...(body.status === 'open' || body.status === 'resolved'
+                    ? { status: body.status }
+                    : {}),
+                ...(Array.isArray(body.tags) ? { tags: body.tags } : {}),
+                ...(typeof body.notes === 'string' ? { notes: body.notes } : {}),
+                ...(typeof body.assignedTo === 'string'
+                    ? { assignedTo: body.assignedTo }
+                    : {}),
+            },
+            include: { messages: { orderBy: { createdAt: 'asc' } } },
+        });
+
+        return this.serializeConversation(updated);
+    }
+
+    async markConversationRead(userId: string, conversationId: string) {
+        const conv = await this.prisma.waConversation.findFirst({
+            where: { id: conversationId, userId },
+            include: { integration: true },
+        });
+        if (!conv) {
+            throw new NotFoundException('Conversation not found');
+        }
+
+        const latestInbound = await this.prisma.waMessage.findFirst({
+            where: {
+                conversationId: conv.id,
+                direction: 'in',
+                metaMessageId: { not: null },
+            },
+            orderBy: { createdAt: 'desc' },
+        });
+
+        if (latestInbound?.metaMessageId) {
+            await fetch(
+                `${this.graphUrl}/${conv.integration.phoneNumberId}/messages`,
+                {
+                    method: 'POST',
+                    headers: {
+                        Authorization: `Bearer ${conv.integration.accessToken}`,
+                        'Content-Type': 'application/json',
+                    },
+                    body: JSON.stringify({
+                        messaging_product: 'whatsapp',
+                        status: 'read',
+                        message_id: latestInbound.metaMessageId,
+                    }),
+                },
+            ).catch(() => null);
+        }
+
+        await this.prisma.waConversation.update({
+            where: { id: conv.id },
+            data: { unreadCount: 0 },
+        });
+        return { success: true };
+    }
+
+    async sendChatTextMessage(
+        userId: string,
+        conversationId: string,
+        text: string,
+    ) {
+        const conv = await this.prisma.waConversation.findFirst({
+            where: { id: conversationId, userId },
+            include: { integration: true },
+        });
+        if (!conv) {
+            throw new NotFoundException('Conversation not found');
+        }
+
+        if (!this.isSessionActive(conv.lastInboundAt)) {
+            throw new BadRequestException(
+                '24-hour customer service window is closed. Please send an approved template message first.',
+            );
+        }
+
+        const trimmed = (text || '').trim();
+        if (!trimmed) {
+            throw new BadRequestException('Message text cannot be empty.');
+        }
+
+        const res = await fetch(
+            `${this.graphUrl}/${conv.integration.phoneNumberId}/messages`,
+            {
+                method: 'POST',
+                headers: {
+                    Authorization: `Bearer ${conv.integration.accessToken}`,
+                    'Content-Type': 'application/json',
+                },
+                body: JSON.stringify({
+                    messaging_product: 'whatsapp',
+                    to: conv.contactPhone,
+                    type: 'text',
+                    text: { body: trimmed },
+                }),
+            },
+        );
+
+        const resData = await res.json();
+        if (!res.ok) {
+            throw new BadRequestException(
+                resData?.error?.message || 'Failed to send WhatsApp message',
+            );
+        }
+
+        const metaMessageId = resData?.messages?.[0]?.id || null;
+        const msg = await this.prisma.waMessage.create({
+            data: {
+                conversationId: conv.id,
+                metaMessageId,
+                direction: 'out',
+                type: 'text',
+                text: trimmed,
+                status: 'sent',
+            },
+        });
+
+        await this.prisma.waConversation.update({
+            where: { id: conv.id },
+            data: {
+                status: 'open',
+                lastMessageText: trimmed,
+                lastMessageAt: new Date(),
+            },
+        });
+
+        return msg;
+    }
+
+    async sendChatTemplateMessage(
+        userId: string,
+        conversationId: string,
+        body: {
+            templateName: string;
+            language: string;
+            previewText?: string;
+            components?: any[];
+        },
+    ) {
+        const conv = await this.prisma.waConversation.findFirst({
+            where: { id: conversationId, userId },
+            include: { integration: true },
+        });
+        if (!conv) {
+            throw new NotFoundException('Conversation not found');
+        }
+
+        const payload: Record<string, any> = {
+            messaging_product: 'whatsapp',
+            to: conv.contactPhone,
+            type: 'template',
+            template: {
+                name: body.templateName,
+                language: { code: body.language },
+            },
+        };
+
+        if (body.components && body.components.length > 0) {
+            payload.template.components = body.components;
+        }
+
+        const res = await fetch(
+            `${this.graphUrl}/${conv.integration.phoneNumberId}/messages`,
+            {
+                method: 'POST',
+                headers: {
+                    Authorization: `Bearer ${conv.integration.accessToken}`,
+                    'Content-Type': 'application/json',
+                },
+                body: JSON.stringify(payload),
+            },
+        );
+
+        const resData = await res.json();
+        if (!res.ok) {
+            throw new BadRequestException(
+                resData?.error?.message || 'Failed to send WhatsApp template message',
+            );
+        }
+
+        const metaMessageId = resData?.messages?.[0]?.id || null;
+        const displayText =
+            (body.previewText || '').trim() || `Template: ${body.templateName}`;
+
+        const msg = await this.prisma.waMessage.create({
+            data: {
+                conversationId: conv.id,
+                metaMessageId,
+                direction: 'out',
+                type: 'template',
+                text: displayText,
+                templateName: body.templateName,
+                status: 'sent',
+            },
+        });
+
+        await this.prisma.waConversation.update({
+            where: { id: conv.id },
+            data: {
+                status: 'open',
+                lastMessageText: displayText,
+                lastMessageAt: new Date(),
+            },
+        });
+
+        return msg;
+    }
+
+    verifyWebhook(mode: string, verifyToken: string, challenge: string) {
+        const expected = this.configService.get<string>(
+            'META_WEBHOOK_VERIFY_TOKEN',
+            'abhigya_waba_verify_token',
+        );
+        if (mode === 'subscribe' && verifyToken === expected) {
+            return challenge;
+        }
+        throw new ForbiddenException('Invalid webhook verify token');
+    }
+
+    async handleWebhookEvent(body: any) {
+        this.logger.log(`[Webhook] Received event: ${JSON.stringify(body)}`);
+        const entries = Array.isArray(body?.entry) ? body.entry : [];
+        for (const entry of entries) {
+            const changes = Array.isArray(entry?.changes) ? entry.changes : [];
+            for (const change of changes) {
+                const value = change?.value;
+                if (!value) continue;
+
+                const phoneNumberId = value?.metadata?.phone_number_id;
+                if (phoneNumberId && Array.isArray(value.messages)) {
+                    const integrations = await this.prisma.wabaIntegration.findMany({
+                        where: { phoneNumberId },
+                    });
+
+                    for (const msg of value.messages) {
+                        const fromPhone = (msg.from || '').replace(/\D/g, '');
+                        if (!fromPhone) continue;
+
+                        const contactName =
+                            value?.contacts?.[0]?.profile?.name || `+${fromPhone}`;
+                        const msgText =
+                            msg.text?.body ||
+                            msg.button?.text ||
+                            msg.interactive?.button_reply?.title ||
+                            msg.interactive?.list_reply?.title ||
+                            `[${msg.type || 'media'} message]`;
+
+                        for (const integration of integrations) {
+                            const conv = await this.prisma.waConversation.upsert({
+                                where: {
+                                    integrationId_contactPhone: {
+                                        integrationId: integration.id,
+                                        contactPhone: fromPhone,
+                                    },
+                                },
+                                update: {
+                                    contactName,
+                                    status: 'open',
+                                    unreadCount: { increment: 1 },
+                                    lastMessageText: msgText,
+                                    lastMessageAt: new Date(),
+                                    lastInboundAt: new Date(),
+                                },
+                                create: {
+                                    userId: integration.userId,
+                                    integrationId: integration.id,
+                                    contactName,
+                                    contactPhone: fromPhone,
+                                    status: 'open',
+                                    unreadCount: 1,
+                                    lastMessageText: msgText,
+                                    lastMessageAt: new Date(),
+                                    lastInboundAt: new Date(),
+                                },
+                            });
+
+                            if (msg.id) {
+                                const exists = await this.prisma.waMessage.findUnique({
+                                    where: { metaMessageId: msg.id },
+                                });
+                                if (exists) continue;
+                            }
+
+                            await this.prisma.waMessage.create({
+                                data: {
+                                    conversationId: conv.id,
+                                    metaMessageId: msg.id || null,
+                                    direction: 'in',
+                                    type: msg.type || 'text',
+                                    text: msgText,
+                                    status: 'delivered',
+                                },
+                            });
+                        }
+                    }
+                }
+
+                if (Array.isArray(value.statuses)) {
+                    for (const st of value.statuses) {
+                        if (!st?.id || !st?.status) continue;
+                        await this.prisma.waMessage.updateMany({
+                            where: { metaMessageId: st.id },
+                            data: { status: st.status },
+                        });
+                    }
+                }
+            }
+        }
+    }
+
     async connectEmbeddedSignup(userId: string, input: ConnectWabaInput) {
         const appId = this.configService.get<string>('META_APP_ID');
         const appSecret = this.configService.get<string>('META_APP_SECRET');
@@ -1011,5 +1447,304 @@ export class WabaService {
         }
 
         return data?.success || true;
+    }
+
+    async getBroadcastCampaigns(userId: string, integrationId: string) {
+        const integration = await this.prisma.wabaIntegration.findFirst({
+            where: { id: integrationId, userId },
+        });
+        if (!integration) {
+            throw new NotFoundException('WABA integration not found');
+        }
+
+        return this.prisma.waCampaign.findMany({
+            where: { userId, integrationId },
+            orderBy: { createdAt: 'desc' },
+        });
+    }
+
+    async getBroadcastCampaignDetails(userId: string, campaignId: string) {
+        const campaign = await this.prisma.waCampaign.findFirst({
+            where: { id: campaignId, userId },
+            include: {
+                recipients: {
+                    orderBy: { createdAt: 'asc' },
+                },
+            },
+        });
+        if (!campaign) {
+            throw new NotFoundException('Campaign not found');
+        }
+        return campaign;
+    }
+
+    async deleteBroadcastCampaign(userId: string, campaignId: string) {
+        const campaign = await this.prisma.waCampaign.findFirst({
+            where: { id: campaignId, userId },
+        });
+        if (!campaign) {
+            throw new NotFoundException('Campaign not found');
+        }
+        await this.prisma.waCampaign.delete({ where: { id: campaign.id } });
+        return { success: true };
+    }
+
+    async createBroadcastCampaign(
+        userId: string,
+        body: {
+            integrationId: string;
+            name: string;
+            templateName: string;
+            templateLanguage: string;
+            templateCategory?: string;
+            previewText: string;
+            audienceType: 'LIST' | 'CONTACTS' | 'MANUAL';
+            listId?: string;
+            contactIds?: string[];
+            manualNumbers?: string;
+            bodyVariables?: string[];
+            headerVariables?: string[];
+            mediaHeaderType?: string;
+            mediaHeaderUrl?: string;
+            useContactNameForVar1?: boolean;
+            scheduledAt?: string;
+        },
+    ) {
+        const integration = await this.prisma.wabaIntegration.findFirst({
+            where: { id: body.integrationId, userId },
+        });
+        if (!integration) {
+            throw new NotFoundException('WABA integration not found');
+        }
+
+        const campaignName = (body.name || '').trim();
+        if (!campaignName) {
+            throw new BadRequestException('Campaign name is required.');
+        }
+
+        let recipients: Array<{ name: string; phone: string }> = [];
+        let audienceLabel = '';
+
+        if (body.audienceType === 'LIST') {
+            if (!body.listId) {
+                throw new BadRequestException('Please select a Contact List.');
+            }
+            const list = await this.prisma.contactList.findFirst({
+                where: { id: body.listId, userId },
+                include: {
+                    members: {
+                        include: { contact: true },
+                    },
+                },
+            });
+            if (!list) {
+                throw new NotFoundException('Selected Contact List not found.');
+            }
+            audienceLabel = `List: ${list.name}`;
+            recipients = list.members
+                .map((m) => m.contact)
+                .filter((c) => c.optInStatus === 'OPTED_IN')
+                .map((c) => ({ name: c.name, phone: c.phone }));
+        } else if (body.audienceType === 'CONTACTS') {
+            const ids = Array.isArray(body.contactIds) ? body.contactIds : [];
+            const contacts = await this.prisma.contact.findMany({
+                where: { userId, id: { in: ids }, optInStatus: 'OPTED_IN' },
+            });
+            audienceLabel = `${contacts.length} Selected Contact(s)`;
+            recipients = contacts.map((c) => ({ name: c.name, phone: c.phone }));
+        } else {
+            const tokens = (body.manualNumbers || '')
+                .split(/[\s,;]+/)
+                .map((t) => t.replace(/\D/g, '').replace(/^0+/, ''))
+                .map((d) => (d.length === 10 ? `91${d}` : d))
+                .filter((d) => d.length >= 10 && d.length <= 15);
+            const uniquePhones = Array.from(new Set(tokens));
+            audienceLabel = `${uniquePhones.length} Manual Number(s)`;
+            recipients = uniquePhones.map((phone) => ({
+                name: `+${phone}`,
+                phone,
+            }));
+        }
+
+        if (recipients.length === 0) {
+            throw new BadRequestException(
+                'No valid opted-in recipients found for this audience.',
+            );
+        }
+
+        const scheduledDate = body.scheduledAt ? new Date(body.scheduledAt) : null;
+        const isScheduled =
+            scheduledDate && !Number.isNaN(scheduledDate.getTime()) && scheduledDate.getTime() > Date.now();
+
+        if (isScheduled) {
+            return this.prisma.waCampaign.create({
+                data: {
+                    userId,
+                    integrationId: integration.id,
+                    name: campaignName,
+                    templateName: body.templateName,
+                    templateLanguage: body.templateLanguage,
+                    templateCategory: body.templateCategory || 'MARKETING',
+                    previewText: body.previewText || body.templateName,
+                    audienceType: body.audienceType,
+                    audienceLabel,
+                    status: 'SCHEDULED',
+                    scheduledAt: scheduledDate,
+                    totalRecipients: recipients.length,
+                    sentCount: 0,
+                    failedCount: 0,
+                    recipients: {
+                        create: recipients.map((r) => ({
+                            contactName: r.name,
+                            phone: r.phone,
+                            status: 'PENDING',
+                        })),
+                    },
+                },
+            });
+        }
+
+        const campaign = await this.prisma.waCampaign.create({
+            data: {
+                userId,
+                integrationId: integration.id,
+                name: campaignName,
+                templateName: body.templateName,
+                templateLanguage: body.templateLanguage,
+                templateCategory: body.templateCategory || 'MARKETING',
+                previewText: body.previewText || body.templateName,
+                audienceType: body.audienceType,
+                audienceLabel,
+                status: 'SENDING',
+                totalRecipients: recipients.length,
+            },
+        });
+
+        let sentCount = 0;
+        let failedCount = 0;
+
+        for (const recipient of recipients) {
+            const componentsPayload: Record<string, any>[] = [];
+
+            if (
+                body.mediaHeaderType &&
+                body.mediaHeaderType !== 'NONE' &&
+                body.mediaHeaderType !== 'TEXT' &&
+                body.mediaHeaderUrl?.trim()
+            ) {
+                const fmt = body.mediaHeaderType.toLowerCase();
+                componentsPayload.push({
+                    type: 'header',
+                    parameters: [
+                        { type: fmt, [fmt]: { link: body.mediaHeaderUrl.trim() } },
+                    ],
+                });
+            } else if (
+                Array.isArray(body.headerVariables) &&
+                body.headerVariables.length > 0
+            ) {
+                componentsPayload.push({
+                    type: 'header',
+                    parameters: body.headerVariables.map((val) => ({
+                        type: 'text',
+                        text: (val || '').trim() || 'Sample',
+                    })),
+                });
+            }
+
+            if (Array.isArray(body.bodyVariables) && body.bodyVariables.length > 0) {
+                componentsPayload.push({
+                    type: 'body',
+                    parameters: body.bodyVariables.map((val, idx) => ({
+                        type: 'text',
+                        text:
+                            idx === 0 && body.useContactNameForVar1
+                                ? recipient.name || val || 'Customer'
+                                : (val || '').trim() || `Value ${idx + 1}`,
+                    })),
+                });
+            }
+
+            const payload: Record<string, any> = {
+                messaging_product: 'whatsapp',
+                to: recipient.phone,
+                type: 'template',
+                template: {
+                    name: body.templateName,
+                    language: { code: body.templateLanguage },
+                },
+            };
+            if (componentsPayload.length > 0) {
+                payload.template.components = componentsPayload;
+            }
+
+            try {
+                const res = await fetch(
+                    `${this.graphUrl}/${integration.phoneNumberId}/messages`,
+                    {
+                        method: 'POST',
+                        headers: {
+                            Authorization: `Bearer ${integration.accessToken}`,
+                            'Content-Type': 'application/json',
+                        },
+                        body: JSON.stringify(payload),
+                    },
+                );
+                const resData = await res.json();
+
+                if (!res.ok) {
+                    failedCount++;
+                    await this.prisma.waCampaignRecipient.create({
+                        data: {
+                            campaignId: campaign.id,
+                            contactName: recipient.name,
+                            phone: recipient.phone,
+                            status: 'FAILED',
+                            errorMessage:
+                                resData?.error?.message || 'Meta rejected message',
+                        },
+                    });
+                } else {
+                    sentCount++;
+                    await this.prisma.waCampaignRecipient.create({
+                        data: {
+                            campaignId: campaign.id,
+                            contactName: recipient.name,
+                            phone: recipient.phone,
+                            metaMessageId: resData?.messages?.[0]?.id || null,
+                            status: 'SENT',
+                        },
+                    });
+                }
+            } catch (err) {
+                failedCount++;
+                await this.prisma.waCampaignRecipient.create({
+                    data: {
+                        campaignId: campaign.id,
+                        contactName: recipient.name,
+                        phone: recipient.phone,
+                        status: 'FAILED',
+                        errorMessage:
+                            err instanceof Error ? err.message : 'Network error',
+                    },
+                });
+            }
+        }
+
+        const finalStatus =
+            sentCount === recipients.length
+                ? 'COMPLETED'
+                : sentCount === 0
+                ? 'FAILED'
+                : 'PARTIAL';
+
+        return this.prisma.waCampaign.update({
+            where: { id: campaign.id },
+            data: {
+                status: finalStatus,
+                sentCount,
+                failedCount,
+            },
+        });
     }
 }
